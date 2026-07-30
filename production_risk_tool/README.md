@@ -20,11 +20,15 @@ python3 check_plan_risks.py <対象のExcelファイル> [--as-of YYYY-MM] [--co
 リスクが1件でもあれば終了コード1、なければ0を返すので、CIや他ツールから
 呼び出す運用にも組み込めます。
 
-サンプル:
+実際の生産計画ファイルに対して実行する例:
 
 ```bash
-python3 check_plan_risks.py samples/sample_production_plan.xlsx --as-of 2026-07
+python3 check_plan_risks.py /path/to/生産計画.xlsx --as-of 2026-07
 ```
+
+(本リポジトリには実データ・サンプルデータのExcelファイルは含めていません。
+テストは実行時に合成データのxlsxをその場で生成して使っています。詳細は
+「テスト」の節を参照してください。)
 
 ## 判定しているリスク
 
@@ -68,8 +72,10 @@ python3 check_plan_risks.py samples/sample_production_plan.xlsx --as-of 2026-07
 - `check_plan_risks.py` : メインのCLIツール
 - `xlsx_reader.py` : 依存ライブラリなしの最小限のxlsx読み取りモジュール
 - `config.json` : 判定条件(LT・Capaルール)
-- `samples/sample_production_plan.xlsx` : 動作確認用サンプル(アップロードされたファイル)
-- `tests/test_check_plan_risks.py` : 自動テスト
+- `tests/xlsx_writer.py` : テスト用の最小限のxlsx書き込みモジュール(合成データのフィクスチャ生成専用)
+- `tests/test_check_plan_risks.py` : 自動テスト。実データは使わず、架空のCTR名・数量からなる
+  合成データをテスト実行時にその場でxlsx化して検証しています(実際の生産計画データを
+  リポジトリに含めないため)。
 
 ## テスト
 

@@ -1,5 +1,6 @@
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,14 +15,54 @@ from check_plan_risks import (  # noqa: E402
     check_lead_time_risks,
     check_capacity_risks,
 )
+from xlsx_writer import write_xlsx  # noqa: E402
 
-SAMPLE = ROOT / "samples" / "sample_production_plan.xlsx"
 CONFIG = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+
+# Fixture layout mirrors the real template (block-header row above a
+# month-name/CTR-marker header row) but with fabricated CTR names/values
+# only, so no real production data is embedded in the test suite.
+#
+#        col D        col E    col F    col G    col H    col I    col J
+# row3:  (blank)       "今回生販案 FY26"          "対前回差異 FY26"
+# row4:  "CTR_1"       "4月"    "5月"    "6月"    "4月"    "5月"    "6月"
+# row5:  "KAIROS_4-CAR" 100000  100000  750000       0        0    50000
+# row6:  "KAIROS_5-CAR"  20000   20000   90000       0        0    10000
+# row7:  "TRITON_TEST"    5000    5000    5000       0        0     3000
+# row8:  "生産 集計"     (subtotal row; must be skipped)
+CTR_COL = 3
+HEADER_ROW = 4
+
+
+def build_fixture_cells():
+    cells = {
+        (3, 4): "今回生販案(UNIT kp) FY26",
+        (3, 7): "対前回差異(UNIT kp) FY26",
+        (4, CTR_COL): "CTR_1",
+        (4, 4): "4月", (4, 5): "5月", (4, 6): "6月",
+        (4, 7): "4月", (4, 8): "5月", (4, 9): "6月",
+        (5, CTR_COL): "KAIROS_4-CAR",
+        (5, 4): 100000, (5, 5): 100000, (5, 6): 750000,
+        (5, 7): 0, (5, 8): 0, (5, 9): 50000,
+        (6, CTR_COL): "KAIROS_5-CAR",
+        (6, 4): 20000, (6, 5): 20000, (6, 6): 90000,
+        (6, 7): 0, (6, 8): 0, (6, 9): 10000,
+        (7, CTR_COL): "TRITON_TEST",
+        (7, 4): 5000, (7, 5): 5000, (7, 6): 5000,
+        (7, 7): 0, (7, 8): 0, (7, 9): 3000,
+        (8, CTR_COL): "生産 集計",
+        (8, 4): 125000, (8, 5): 125000, (8, 6): 845000,
+    }
+    return cells
 
 
 class TestPlanParsing(unittest.TestCase):
     def setUp(self):
-        wb = Workbook(str(SAMPLE))
+        self.tmpdir = tempfile.TemporaryDirectory()
+        xlsx_path = str(Path(self.tmpdir.name) / "fixture.xlsx")
+        write_xlsx(xlsx_path, "Unit サマリ", build_fixture_cells())
+
+        wb = Workbook(xlsx_path)
         self.sheet = wb.find_sheet_with_cell_value(CONFIG["header_marker"])
         self.header_row, self.ctr_col = find_header(self.sheet, CONFIG["header_marker"])
         self.blocks = collect_blocks(self.sheet, self.header_row - 1, self.ctr_col)
@@ -29,36 +70,60 @@ class TestPlanParsing(unittest.TestCase):
             self.sheet, self.header_row, self.ctr_col, self.blocks
         )
 
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
     def test_header_found(self):
-        self.assertEqual(self.sheet.get(self.header_row, self.ctr_col), "CTR_1")
+        self.assertEqual(self.header_row, HEADER_ROW)
+        self.assertEqual(self.ctr_col, CTR_COL)
+
+    def test_subtotal_row_is_excluded(self):
+        for key in self.new_plan:
+            self.assertNotEqual(key[0], "生産 集計")
 
     def test_new_plan_and_diff_values(self):
-        self.assertEqual(self.new_plan[("KAIROS_4-CAR", 2026, 12)], 975100)
-        self.assertEqual(self.new_plan[("KAIROS_4-CAR", 2027, 1)], 1188290)
-        self.assertEqual(self.diff[("KAIROS_5-CAR", 2026, 12)], -4560)
+        self.assertEqual(self.new_plan[("KAIROS_4-CAR", 2026, 6)], 750000)
+        self.assertEqual(self.new_plan[("KAIROS_5-CAR", 2026, 6)], 90000)
+        self.assertEqual(self.diff[("KAIROS_4-CAR", 2026, 6)], 50000)
+        self.assertEqual(self.diff[("TRITON_TEST", 2026, 6)], 3000)
 
-    def test_lead_time_risk_board_lt(self):
-        risks = check_lead_time_risks(self.diff, 2026, 7, CONFIG)
-        board_risk = [r for r in risks if r["ctr"] == "KAIROS_5-CAR" and r["month"] == 12]
-        self.assertEqual(len(board_risk), 1)
-        self.assertEqual(board_risk[0]["required_lt"], 6)
-        self.assertEqual(board_risk[0]["months_ahead"], 5)
+    def test_lead_time_risk_uses_board_lt_for_listed_ctrs(self):
+        # as-of 2026-03: target 2026-06 is only 3 months out.
+        risks = check_lead_time_risks(self.diff, 2026, 3, CONFIG)
+        by_ctr = {r["ctr"]: r for r in risks}
+        self.assertEqual(by_ctr["KAIROS_4-CAR"]["required_lt"], 6)
+        self.assertEqual(by_ctr["KAIROS_5-CAR"]["required_lt"], 6)
+        self.assertEqual(by_ctr["TRITON_TEST"]["required_lt"], 5)
+        self.assertEqual(len(risks), 3)
 
     def test_lead_time_no_risk_when_far_enough(self):
-        risks = check_lead_time_risks(self.diff, 2025, 1, CONFIG)
+        risks = check_lead_time_risks(self.diff, 2024, 1, CONFIG)
         self.assertEqual(risks, [])
 
-    def test_capacity_risk_detects_known_overage(self):
+    def test_capacity_risk_detects_combined_overage(self):
+        # KAIROS_4-CAR + KAIROS_5-CAR for 2026-06 = 750000 + 90000 = 840000
+        # which exceeds the 800000 limit in effect through 2026-12.
         risks = check_capacity_risks(self.new_plan, CONFIG)
-        jan27 = [r for r in risks if (r["year"], r["month"]) == (2027, 1)]
-        self.assertEqual(len(jan27), 1)
-        self.assertEqual(jan27[0]["limit"], 1200000)
-        self.assertGreater(jan27[0]["total"], 1200000)
+        jun26 = [r for r in risks if (r["year"], r["month"]) == (2026, 6)]
+        self.assertEqual(len(jun26), 1)
+        self.assertEqual(jun26[0]["total"], 840000)
+        self.assertEqual(jun26[0]["limit"], 800000)
 
-    def test_capacity_no_risk_below_limit(self):
+    def test_capacity_no_risk_for_months_under_limit(self):
         risks = check_capacity_risks(self.new_plan, CONFIG)
-        for r in risks:
-            self.assertGreater(r["total"], r["limit"])
+        months_with_risk = {(r["year"], r["month"]) for r in risks}
+        self.assertNotIn((2026, 4), months_with_risk)
+        self.assertNotIn((2026, 5), months_with_risk)
+
+
+class TestHeaderNotFound(unittest.TestCase):
+    def test_missing_marker_returns_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            xlsx_path = str(Path(tmp) / "no_marker.xlsx")
+            write_xlsx(xlsx_path, "Sheet1", {(1, 0): "何も関係ないシート"})
+            wb = Workbook(xlsx_path)
+            sheet = wb.find_sheet_with_cell_value(CONFIG["header_marker"])
+            self.assertIsNone(sheet)
 
 
 if __name__ == "__main__":
