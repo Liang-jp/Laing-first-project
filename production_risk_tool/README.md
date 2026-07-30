@@ -67,11 +67,18 @@ python3 check_plan_risks.py /path/to/生産計画.xlsx --as-of 2026-07
   判定したい場合は、`capacity_rules` を製品ごとに分割してください
   (`config.json` にコメントあり)。
 
+## 運用手順
+
+SharePoint保管を前提とした実運用の手順(フォルダ構成・計画受領時の手順・
+実行手順・結果の見方・運用担当者の役割・月次運用シナリオ)は
+[`docs/運用手順書.md`](docs/運用手順書.md) を参照してください。
+
 ## ファイル構成
 
 - `check_plan_risks.py` : メインのCLIツール
 - `xlsx_reader.py` : 依存ライブラリなしの最小限のxlsx読み取りモジュール
 - `config.json` : 判定条件(LT・Capaルール)
+- `docs/運用手順書.md` : 実運用の手順書
 - `tests/xlsx_writer.py` : テスト用の最小限のxlsx書き込みモジュール(合成データのフィクスチャ生成専用)
 - `tests/test_check_plan_risks.py` : 自動テスト。実データは使わず、架空のCTR名・数量からなる
   合成データをテスト実行時にその場でxlsx化して検証しています(実際の生産計画データを
