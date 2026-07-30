@@ -1,3 +1,7 @@
 __pycache__/
 *.pyc
 *_risk_report.md
+
+# Real/working input files never get committed - this is a scratch spot
+# for trying the tool against real data locally.
+local_input/
