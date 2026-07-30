@@ -1,0 +1,41 @@
+{
+  "_readme": "生産計画リスク判定の条件設定。ここを編集するだけで判定条件を追加・変更できます。",
+
+  "header_marker": "CTR_1",
+  "_header_marker_note": "この文字列が入っているセルを見つけて、そこを製品名(CTR)列・表のヘッダー行として扱います。",
+
+  "default_lead_time_months": 5,
+  "_default_lead_time_months_note": "CTR全体に適用するデフォルトのLT(リードタイム、単位:月)。前回案からの変更が、この月数より手前(基準日から見て近い月)で発生していたら警告します。",
+
+  "lead_time_overrides": [
+    {
+      "name": "基板LT",
+      "months": 6,
+      "ctrs": [
+        "T8229-CAR",
+        "KAIROS_2S-CAR",
+        "KAIROS_4-CAR",
+        "KAIROS_5-CAR",
+        "KAIROS_5-R4",
+        "KAIROS_5-R5"
+      ]
+    }
+  ],
+  "_lead_time_overrides_note": "特定CTRだけデフォルトと異なるLTを使いたい場合はここに追加。複数グループを定義可能。",
+
+  "flag_decrease_as_risk": true,
+  "_flag_decrease_as_risk_note": "true: 増加・減少どちらの変更もLT不足なら警告。false: 増加(追加調達が必要になる変更)のみ警告。",
+
+  "capacity_rules": [
+    {
+      "name": "KAIROS_4-CAR / KAIROS_5-CAR テストCapa",
+      "ctrs": ["KAIROS_4-CAR", "KAIROS_5-CAR"],
+      "_ctrs_note": "この一覧のCTRの当該月生産数量を合算し、下記scheduleの上限と比較します(共有テスターを想定した仮定です。各製品を個別に上限判定したい場合はCTRごとに別ルールへ分割してください)。",
+      "schedule": [
+        {"until": "2026-12", "limit": 800000},
+        {"from": "2027-01", "limit": 1200000}
+      ],
+      "_schedule_note": "限度値の単位は計画シートの値と同じ(生の数量)。'800kp/月'は800,000として扱っています(シートの値の桁と整合させるための仮定。もし単位が違う場合はここを修正してください)。"
+    }
+  ]
+}
