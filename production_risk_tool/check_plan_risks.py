@@ -62,10 +62,28 @@ def collect_blocks(sheet: Sheet, label_row: int, ctr_col: int):
     return blocks
 
 
+def classify_block(label: str):
+    """ブロック見出しを 'new'(今回生販案) / 'diff'(対前回差異) / None(対象外) に分類する。"""
+    if "今回" in label:
+        return "new"
+    if "差異" in label:
+        return "diff"
+    return None
+
+
 def extract_plan_data(sheet: Sheet, header_row: int, ctr_col: int, blocks: list):
-    """new_plan[(ctr, year, month)] = value, diff[(ctr, year, month)] = value を作る。"""
+    """new_plan[(ctr, year, month)] = value, diff[(ctr, year, month)] = value を作る。
+
+    戻り値の stats は、抽出結果が空になった際に「パースが壊れているのか」
+    「本当にデータが無いのか」を切り分けるための診断情報。
+    """
     new_plan: dict = {}
     diff: dict = {}
+    stats = {
+        "blocks_recognized": 0,
+        "months_matched": set(),
+        "ctr_rows_matched": set(),
+    }
 
     month_row = header_row  # 月名("4月"等)は見出し行そのものに入っている
 
@@ -76,10 +94,10 @@ def extract_plan_data(sheet: Sheet, header_row: int, ctr_col: int, blocks: list)
         fy_num = int(fy_match.group(1))
         fy_year = fy_num if fy_num > 100 else 2000 + fy_num
 
-        is_new = "今回" in block["label"]
-        is_diff = "差異" in block["label"]
-        if not is_new and not is_diff:
+        kind = classify_block(block["label"])
+        if kind is None:
             continue
+        stats["blocks_recognized"] += 1
 
         for c in range(block["start"], block["end"] + 1):
             month_label = sheet.get(month_row, c)
@@ -90,6 +108,7 @@ def extract_plan_data(sheet: Sheet, header_row: int, ctr_col: int, blocks: list)
                 continue
             month = int(m.group(1))
             year = fy_to_calendar(fy_year, month)
+            stats["months_matched"].add((year, month))
 
             for r in range(header_row + 1, sheet.max_row + 1):
                 ctr_name = sheet.get(r, ctr_col)
@@ -97,14 +116,58 @@ def extract_plan_data(sheet: Sheet, header_row: int, ctr_col: int, blocks: list)
                     continue
                 if "集計" in ctr_name or "総計" in ctr_name:
                     continue
+                stats["ctr_rows_matched"].add(ctr_name.strip())
                 value = sheet.get(r, c)
                 key = (ctr_name.strip(), year, month)
-                if is_new:
+                if kind == "new":
                     new_plan[key] = value
-                if is_diff:
+                if kind == "diff":
                     diff[key] = value
 
-    return new_plan, diff
+    return new_plan, diff, stats
+
+
+def validate_extraction(blocks: list, new_plan: dict, diff: dict, stats: dict) -> list:
+    """抽出結果を検証し、パース失敗が疑われる場合は問題点のリストを返す(空リスト=問題なし)。
+
+    ブロック見出しの位置ずれやラベル文言の変更などでパースが壊れると、
+    new_plan/diff が空のまま「リスク該当なし」と報告されてしまい、本当に
+    リスクが無い場合と区別がつかなくなる。それを防ぐため、抽出の各段階で
+    何かしら検出できているかを確認する。
+    """
+    problems = []
+
+    if not blocks:
+        problems.append(
+            "見出し行(ブロックヘッダー)を1つも検出できませんでした。"
+            "ヘッダー行の1つ上の行にブロック見出しがある、というテンプレート前提が"
+            "崩れている可能性があります。"
+        )
+        return problems
+
+    if stats["blocks_recognized"] == 0:
+        sample_labels = ", ".join(repr(b["label"]) for b in blocks[:5])
+        problems.append(
+            "見出しは検出できましたが、'今回'または'差異'を含み、かつ'FYnn'表記を持つ"
+            f"ブロックが1つもありませんでした(検出した見出し例: {sample_labels})。"
+        )
+        return problems
+
+    if not stats["months_matched"]:
+        problems.append(
+            "対象ブロック内に月名(例: '4月')が入った列を1つも検出できませんでした。"
+        )
+
+    if not stats["ctr_rows_matched"]:
+        problems.append(
+            "CTR名の行を1つも検出できませんでした"
+            "(すべて空欄、または'集計'/'総計'を含む行として除外された可能性があります)。"
+        )
+
+    if not new_plan and not diff:
+        problems.append("今回生販案・対前回差異とも、データを1件も抽出できませんでした。")
+
+    return problems
 
 
 def lead_time_for(ctr: str, config: dict) -> tuple[int, str]:
@@ -260,8 +323,28 @@ def main():
         sys.exit(2)
 
     header_row, ctr_col = find_header(sheet, config["header_marker"])
+    if header_row is None:
+        print(
+            f"エラー: ヘッダーマーカー '{config['header_marker']}' の行・列を"
+            " 特定できませんでした。",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     blocks = collect_blocks(sheet, header_row - 1, ctr_col)
-    new_plan, diff = extract_plan_data(sheet, header_row, ctr_col, blocks)
+    new_plan, diff, stats = extract_plan_data(sheet, header_row, ctr_col, blocks)
+
+    problems = validate_extraction(blocks, new_plan, diff, stats)
+    if problems:
+        print("エラー: 生産計画データの解析に失敗しました。以下を確認してください:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print(
+            "(意図的に判定結果が0件になったのか、パースが壊れているのかを区別するため、"
+            "解析に失敗した場合はレポートを出力せずエラー終了します)",
+            file=sys.stderr,
+        )
+        sys.exit(2)
 
     lt_risks = check_lead_time_risks(diff, as_of_year, as_of_month, config)
     cap_risks = check_capacity_risks(new_plan, config)
